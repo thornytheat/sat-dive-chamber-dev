@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    ports:
+      - "18444:8080"
+    environment:
+      PYTHONPATH: /app/src
+      SAT_DIVE_DB_PATH: /tmp/sat_dive_chamber.db
+    restart: unless-stopped
