@@ -43,6 +43,26 @@ class BellRunRecord:
             f"{self.dive_shift_id}|{self.event_ts}"
         )
 
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize record into a JSON-compatible dictionary for WAL replay."""
+        return {
+            "dive_shift_id": self.dive_shift_id,
+            "bell_id": self.bell_id,
+            "habitat_bay": self.habitat_bay,
+            "crew_id": self.crew_id,
+            "event_ts": self.event_ts,
+            "storage_depth_bar": self.storage_depth_bar,
+            "ppo2_bar": self.ppo2_bar,
+            "bell_run_hours": self.bell_run_hours,
+            "cum_deco_hours": self.cum_deco_hours,
+            "cns_load_pct": self.cns_load_pct,
+            "co2_scrub_ppm": self.co2_scrub_ppm,
+            "chamber_slot_score": self.chamber_slot_score,
+            "is_maintenance_lock": self.is_maintenance_lock,
+            "is_padding": self.is_padding,
+            "table_version": self.table_version,
+        }
+
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "BellRunRecord":
         """Construct a validated record from a JSON-compatible dictionary."""

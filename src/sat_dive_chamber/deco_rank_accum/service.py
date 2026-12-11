@@ -257,3 +257,32 @@ class DecoRankAccumService:
             last_decayed_lr=self.scheduled_learning_rate(restored_step_index),
         )
         return self._state
+
+    def restore_state(
+        self,
+        table_version: int,
+        step_index: int,
+        weights: tuple[float, float, float, float],
+    ) -> RankingModelState:
+        """Restore a persisted model state on process restart.
+
+        Pending micro-batch gradients are always cleared: only flushed steps are
+        checkpointed, so an interrupted process resumes at the last committed step
+        with the same learning-rate cadence a continuous run would have reached.
+        """
+        self._state = RankingModelState(
+            table_version=int(table_version),
+            step_index=int(step_index),
+            weights=(
+                float(weights[0]),
+                float(weights[1]),
+                float(weights[2]),
+                float(weights[3]),
+            ),
+            pending_scaled_grads=(0, 0, 0, 0),
+            pending_sample_count=0,
+            pending_micro_batches=0,
+            last_clipped_norm=0.0,
+            last_decayed_lr=self.scheduled_learning_rate(int(step_index)),
+        )
+        return self._state

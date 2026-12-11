@@ -7,7 +7,7 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from sat_dive_chamber.chamber_wal_vault import VersionConflictError
 from sat_dive_chamber.diver_bell_intake import BellRunRecord
@@ -36,6 +36,11 @@ ROUTES_SPEC: tuple[dict[str, str], ...] = (
         "path": "/api/v1/chamber/retract",
         "summary": "Retract a late-invalidated dive shift across reducer and vault",
     },
+    {
+        "method": "GET",
+        "path": "/api/v1/chamber/handover",
+        "summary": "Deadline-bounded, adjudicated handover view of chamber state",
+    },
 )
 
 
@@ -61,6 +66,11 @@ class ChamberHttpRouter:
         path = urlparse(raw_path).path.rstrip("/") or "/"
         upper_method = method.upper()
         payload = body or {}
+
+        # Handover is served outside the coarse router lock so a concurrent write
+        # cannot starve the deadline-bounded query (see dispatch_handover).
+        if upper_method == "GET" and path == "/api/v1/chamber/handover":
+            return self.dispatch_handover(raw_path)
 
         with self._lock:
             if upper_method == "GET" and path == "/healthz":
@@ -124,6 +134,22 @@ class ChamberHttpRouter:
                 "path": path,
             }
 
+    def dispatch_handover(
+        self,
+        raw_path: str,
+    ) -> tuple[int, dict[str, Any]]:
+        """Serve the handover query outside the router lock.
+
+        Handover is a bounded consistency read of the vault's materialized ledger
+        row.  Running it without the router's coarse write lock lets a concurrent
+        commit/retraction proceed while the query still returns within its deadline
+        (or a 503 when the deadline cannot be met), instead of deadlocking behind the
+        writer.  The vault read itself is atomic and cannot observe a half-applied
+        retraction.
+        """
+        query = parse_qs(urlparse(raw_path).query)
+        return self._handle_handover(query)
+
     def _handle_commit(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """Validate commit request body and execute pipeline shift commit."""
         try:
@@ -172,6 +198,33 @@ class ChamberHttpRouter:
         except (KeyError, TypeError, ValueError) as exc:
             return int(HTTPStatus.BAD_REQUEST), {"error": "rollback_failed", "detail": str(exc)}
 
+    def _handle_handover(
+        self, query: dict[str, list[str]]
+    ) -> tuple[int, dict[str, Any]]:
+        """Validate deadline/adjudication query params and return a handover view."""
+        try:
+            deadline_raw = query.get("deadline_ms", ["50"])[0]
+            deadline_ms = float(deadline_raw)
+            if deadline_ms < 0:
+                raise ValueError("deadline_ms must be >= 0")
+            gen_raw = query.get("expected_generation", [None])[0]
+            expected_generation = None if gen_raw in (None, "") else int(gen_raw)
+        except (TypeError, ValueError) as exc:
+            return int(HTTPStatus.BAD_REQUEST), {
+                "error": "invalid_handover_query",
+                "detail": str(exc),
+            }
+
+        snap = self._pipeline.handover_query(
+            deadline_ms=deadline_ms,
+            expected_generation=expected_generation,
+        )
+        if not snap.usable:
+            # 503: no trustworthy view within the deadline; caller must retry or fail
+            # over rather than schedule the next shift from a stale snapshot.
+            return int(HTTPStatus.SERVICE_UNAVAILABLE), snap.to_dict()
+        return int(HTTPStatus.OK), snap.to_dict()
+
     def _handle_retract(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """Validate and execute late-bell shift retraction."""
         try:
@@ -204,7 +257,6 @@ def create_http_server(
         def do_GET(self) -> None:  # noqa: N802
             status_code, payload = router.dispatch("GET", self.path, None)
             self._send_json(status_code, payload)
-
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length) if length > 0 else b"{}"

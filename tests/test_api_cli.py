@@ -66,10 +66,34 @@ class TestApiAndCli(unittest.TestCase):
             self.assertIn("/api/v1/chamber/commit", paths)
             self.assertIn("/api/v1/chamber/rollback", paths)
             self.assertIn("/api/v1/chamber/retract", paths)
+            self.assertIn("/api/v1/chamber/handover", paths)
 
             code, missing = router.dispatch("GET", "/no-such-route")
             self.assertEqual(code, 404)
             self.assertEqual(missing["error"], "route_not_found")
+        finally:
+            pipe.close()
+
+    def test_router_handover_route(self) -> None:
+        pipe = ChamberAssignmentPipeline(":memory:", table_version=3)
+        router = ChamberHttpRouter(pipe)
+        try:
+            code, body = router.dispatch("GET", "/api/v1/chamber/handover", None)
+            self.assertEqual(code, 200)
+            self.assertTrue(body["usable"])
+            self.assertEqual(body["active_count"], 0)
+
+            code, bad = router.dispatch("GET", "/api/v1/chamber/handover?deadline_ms=-1", None)
+            self.assertEqual(code, 400)
+            self.assertEqual(bad["error"], "invalid_handover_query")
+
+            code, stale = router.dispatch(
+                "GET",
+                "/api/v1/chamber/handover?deadline_ms=50&expected_generation=7",
+                None,
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(stale["adjudicated"])
         finally:
             pipe.close()
 

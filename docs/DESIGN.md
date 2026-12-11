@@ -55,7 +55,26 @@ Layer 5:        dive_equiv_bench  (独立验证层，调用 Layer 0..3 公开门
 ### 3.4 梯度裁剪、版本围栏与回滚隔离 (`deco_rank_accum` + `chamber_wal_vault`)
 - 微批梯度以 `10^12` 精确整数暂存，执行 `flush_step` 时统一按有效样本数均值化、使用 `math.hypot` 执行防溢出 L2 范数裁剪，并应用饱和作业周期衰减学习率。
 - 任何携带过期 `table_version` 的微批在 `oxygen_tox_guard` 与 `deco_rank_accum` 双层均被拒绝，不会污染权重与缓冲。
-- `chamber_wal_vault` 在 SQLite WAL 模式下使用 `BEGIN IMMEDIATE` 事务校验 `expected_version`，支持幂等键重放；发生回滚或班次撤回时，`pipeline.py` 同步重置归约视图、门控版本与梯度缓冲区，彻底隔离脏状态。
+- `chamber_wal_vault` 在 SQLite WAL 模式下使用 `BEGIN IMMEDIATE` 事务校验 `expected_version`，支持幂等键重放；发生回滚或班次撤回时，`pipeline.py` 从账本重建归约视图、门控版本与梯度缓冲区，彻底隔离脏状态。
+
+### 3.5 精确班次撤回与存活语义 (`chamber_wal_vault` + `pipeline`)
+- 每个 `chamber_versions` 行保存**该班次自身**的 `10^12` 定标舱位整数（`shift_bay_states_json`）。累计舱位汇总是各存活班次整数之和，存于 `ledger_state.aggregate_json`。
+- 撤回某班次只做精确整数相减（等价于从累计汇总中剔除该班次的叶子节点），因此：
+  - 撤回末班**不会清空舱位**——更早班次的舱位与排序原样保留；
+  - 撤回早班**不会作废后续班次**——晚于它的班次仍为 `ACTIVE`，仅目标班次版本置 `RETRACTED`；
+  - 撤回后的舱位汇总、`dyadic_digest`、排序权重与“该班次从未提交”严格一致。权重按存活班次从初始模型**确定性重放**（`_replay_weights`），连同学习率节奏一起对齐，而非从撤回前权重做增量回退。
+- 目标班次的 `idempotency_key` 加墓碑后缀释放、隔离记录释放；潜水表版本作为外部配置不随撤回回退。
+
+### 3.6 重启续跑一致性 (`pipeline` + `ledger_state`)
+- 进程重启时 `ChamberAssignmentPipeline._restore_from_ledger()` 读取物化的 `ledger_state`：恢复 `weights`、`step_index`（即学习率节奏）、`table_version` 与累计舱位汇总。
+- 未落账的微批梯度一律丢弃（仅已 `flush_step` 的已提交状态被物化），因此重启后续跑与连续运行的下一次排舱结果、权重、摘要严格逐位一致。
+- 隔离记录（高氧/CO2 舱位状态）物化为**每舱最新评估**（`bay_status_json`），其规模受舱位数约束，不随班次数增长。
+
+### 3.7 有时限的交班查询与并发裁定 (`chamber_wal_vault.handover`)
+- 交班查询读单一物化 `ledger_state` 行，成本 O(1)：千班后时延与峰值内存不随账本规模增长。
+- 撤回以 `BEGIN IMMEDIATE` 写事务串行化；交班查询同样以 `BEGIN IMMEDIATE` 进入，因此查询要么读到撤回**已提交后的干净代际**，要么在 `deadline_ms` 内以 `busy_timeout` 失败并返回 `usable=false`，绝不返回仍含作废班的旧视图。
+- 查询携带 `expected_generation` 时，若并发撤回已推进 `generation`，由系统裁定以最新权威代际作为可用结果（`adjudicated=true`），调用方不得沿用旧视图。
+- HTTP 层将交班路由放在全局路由锁之外，避免长写事务饿死有时限的查询。
 
 ## 4. Phase 2 演进边界
 

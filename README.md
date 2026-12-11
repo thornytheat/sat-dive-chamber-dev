@@ -51,7 +51,8 @@ PYTHONPATH=src python3 -m sat_dive_chamber.cli serve --host 127.0.0.1 --port 808
 - `POST /api/v1/chamber/commit`：提交一个潜水钟班次批次，执行因果筛选、标准化、风险门控、整数归约、梯度更新并原子写入 WAL 账本。
 - `GET /api/v1/chamber/versions`：查询历史版本快照、当前排序模型权重及生效中的高氧/CO2 舱位隔离记录。
 - `POST /api/v1/chamber/rollback`：将 WAL 账本回滚至指定目标版本，并同步重置下游归约与梯度缓冲状态。
-- `POST /api/v1/chamber/retract`：按 `dive_shift_id` 撤回延迟作废的潜水钟班次，精确扣减归约状态并回退账本与权重。
+- `POST /api/v1/chamber/retract`：按 `dive_shift_id` 撤回延迟作废的潜水钟班次，仅精确剔除该班次的 `10^12` 定标整数贡献；撤回末班不清空舱位、撤回早班不作废后续班次，撤回后的汇总与权重等同该班从未提交。
+- `GET /api/v1/chamber/handover?deadline_ms=50&expected_generation=N`：有时限的交班查询。读取物化账本视图（O(1)，千班不退化），与撤回串行化，绝不返回含作废班的旧结果；并发推进由系统裁定（`adjudicated`），超时返回 `503` 且 `usable=false`。
 
 ## 演进方向（Phase 2）
 
